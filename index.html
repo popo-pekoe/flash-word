@@ -11,7 +11,7 @@
 *{box-sizing:border-box}
 html,body{margin:0;min-height:100%}
 body{background:var(--bg);color:var(--fg);font-family:var(--font);text-align:center}
-main{max-width:640px;margin:0 auto;padding:16px;display:flex;flex-direction:column;gap:16px;align-items:center}
+main{position:relative;padding-top:64px!important;max-width:640px;margin:0 auto;padding:16px;display:flex;flex-direction:column;gap:16px;align-items:center}
 h1{margin:8px 0 0;font-size:34px}
 button,input{font:inherit;color:var(--fg);background:var(--bg);border:2px solid var(--fg);border-radius:14px}
 button{min-height:56px;padding:8px 20px;font-weight:700;cursor:pointer}
@@ -24,7 +24,7 @@ button:focus-visible,input:focus-visible,summary:focus-visible{outline:4px solid
 .slot{flex:1 1 0;max-width:150px;aspect-ratio:3/4;border-bottom:4px solid var(--mid);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:min(var(--s),120px);white-space:nowrap}
 .choices{display:grid;grid-template-columns:1fr 1fr;gap:14px;width:100%}
 .choices button{font-size:84px;min-height:140px}
-.mark{font-size:120px;line-height:1.1}
+.mark{font-size:96px;line-height:1.1}
 .word{font-size:48px;font-weight:700}
 .small{font-size:14px;color:var(--mid)}
 details{width:100%;text-align:left;border-top:1px solid var(--mid);padding-top:12px}
@@ -47,6 +47,11 @@ summary{cursor:pointer}
 .letters span{width:36px;height:44px;border:1px solid var(--mid);border-radius:8px;color:var(--mid);display:flex;flex-direction:column;align-items:center;justify-content:center}
 .letters span.on{background:var(--fg);color:var(--bg)}
 .letters small{font-size:8px}
+button.big{width:100%;max-width:420px;min-height:96px;font-size:32px;border-radius:28px}
+button.corner{position:absolute;top:10px;right:10px;min-height:44px;padding:4px 12px;font-size:14px}
+button.corner.left{right:auto;left:10px}
+button.quiet{color:var(--mid);border:1px solid var(--mid);font-weight:400;font-size:12px}
+.count{min-height:1em}
 .kana{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin:10px 0}
 .kana button{min-height:44px;padding:0}
 details input[type="checkbox"]{width:28px;height:28px}
@@ -118,8 +123,8 @@ function home() {
     ${group('なにを よむ？', 'kind', [['num', 'すうじ'], ['hira', 'ひらがな'], ['kata', 'カタカナ']])}
     ${group('でかた', 'mode', [['same', 'おなじ ばしょ'], ['row', 'ならんで じゅんに']])}
     ${group('こたえかた', 'answer', [['pic', 'えを えらぶ'], ['voice', 'こえで いう'], ['both', 'えと こえ']])}
-    <button class="main" id="start">はじめる</button>
-    <button id="book">📖 ずかん</button>
+    <button class="main big" id="start">▶ はじめる</button>
+    <button class="corner" id="book">📖 ずかん</button>
     <div class="small">1もじ ${Math.round(d.value)} ミリびょう ・ てんすう ${d.total}</div>
     <details ${open ? 'open' : ''}><summary>おうちの人の 設定（いま選んでいる子）</summary>
       <label>名前<input id="name" maxlength="10" value="${esc(players.find(p => p.id === prefs.who).name)}"></label>
@@ -311,7 +316,7 @@ async function play() {
   let added = 0;
   for (let i = 0; i < round.length && alive(); i++) {
     const { word, newChar, retry } = round[i], ms = t.value();
-    $app.innerHTML = `<div class="row"><button id="quit">やめる</button><span class="small">${i + 1} / ${round.length}</span></div>
+    $app.innerHTML = `<button class="corner quiet left" id="quit">やめる</button><div class="small count">${i + 1} / ${round.length}</div>
       <div class="stage"></div><div id="tools" class="row"></div><div id="ans" class="row" style="width:100%"></div>${tray(got)}`;
     on('#quit', home);
     const stage = $app.querySelector('.stage');
@@ -355,8 +360,8 @@ async function play() {
         $app.innerHTML = `<div class="mark">${ok ? '⭕' : '❌'}</div>${word.num ? '' : `<div style="font-size:110px">${word.e}</div>`}${spell(word)}
           ${said ? '<div class="word">🌟 こえでも いえたね！</div>' : ''}
           <button id="hearword">🔊 もういちど きく</button>
-          <button class="main" id="next">つぎへ</button>
-          ${prefs.answer === 'voice' ? `<button id="fix">おうちの人：判定を${ok ? '×' : '○'}に直す</button>` : ''}
+          <button class="main big" id="next">つぎへ ▶</button>
+          ${prefs.answer === 'voice' ? `<button class="corner quiet" id="fix">おや：${ok ? '×' : '○'}に直す</button>` : ''}
           ${tray(ok ? [...got, word] : got, ok)}`;
         const read = () => readAloud($app.querySelector('.spell'), word);
         on('#hearword', read);
@@ -391,7 +396,7 @@ async function play() {
     ${learned.length ? `<div class="word">「${learned.join('」「')}」を おぼえたね！</div>` : ''}
     ${added ? `<div class="word">📖 ずかんに ${added}こ ふえた！</div>` : ''}
     <div>てんすう +${gained}（ぜんぶで ${d.total}）</div><div class="small">つぎは 1もじ ${Math.round(d.value)} ミリびょう</div>
-    <button class="main" id="again">もういちど</button><button id="back">おわる</button>`;
+    <button class="main big" id="again">もういちど ▶</button><button class="corner quiet" id="back">おわる</button>`;
   on('#again', play); on('#back', home);
 }
 
@@ -548,7 +553,7 @@ function askVoice(word) {
     if (!(window.SpeechRecognition || window.webkitSpeechRecognition)) return manual('このブラウザでは こえの にんしきが つかえません。');
     const ready = (icon, text, extra = '') => {
       box.innerHTML = `<div class="status" role="status"><span>${icon}</span>${esc(text)}</div>
-        <button class="main" id="mic">🎤 おして こたえる</button>${extra}<button id="hand">おうちの人が 判定</button>`;
+        <button class="main big" id="mic">🎤 おして こたえる</button>${extra}<button class="corner quiet" id="hand">おや：判定</button>`;
       on('#mic', listen);
       on('#hand', () => { waiting?.cancel(); manual(''); });
       on('#giveup', () => done(false));
