@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>パパパッ よみ</title>
+<meta name="claude:search" content="数字、ひらがな、カタカナが一文字ずつ一瞬だけ表示され、何だったかを選ぶか声で答える子ども向けの読みゲーム。フラッシュ暗算のような見せ方で、正解するほど表示が速くなります。黒い画面に白い文字です。">
+<style>
+/* layout: 中央に1枚の舞台。黒地に白、色は絵文字だけ */
+:root{--bg:#000;--fg:#fff;--mid:#8a8a8a;--font:"Hiragino Maru Gothic ProN","M PLUS Rounded 1c",sans-serif;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{background:var(--bg);color:var(--fg);font-family:var(--font);text-align:center}
+main{max-width:640px;margin:0 auto;padding:16px;display:flex;flex-direction:column;gap:16px;align-items:center}
+h1{margin:8px 0 0;font-size:34px}
+button,input{font:inherit;color:var(--fg);background:var(--bg);border:2px solid var(--fg);border-radius:14px}
+button{min-height:56px;padding:8px 20px;font-weight:700;cursor:pointer}
+button[aria-pressed="true"],button.main{background:var(--fg);color:var(--bg)}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:4px solid var(--mid);outline-offset:3px}
+.row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;align-items:center}
+.label{color:var(--mid);font-size:14px;width:100%}
+.stage{min-height:46vh;width:100%;display:flex;align-items:center;justify-content:center;gap:8px}
+.one{font-size:min(56vw,300px);font-weight:700;line-height:1}
+.slot{flex:1 1 0;max-width:150px;aspect-ratio:3/4;border-bottom:4px solid var(--mid);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:min(var(--s),120px);white-space:nowrap}
+.choices{display:grid;grid-template-columns:1fr 1fr;gap:14px;width:100%}
+.choices button{font-size:84px;min-height:140px}
+.mark{font-size:120px;line-height:1.1}
+.word{font-size:48px;font-weight:700}
+.small{font-size:14px;color:var(--mid)}
+details{width:100%;text-align:left;border-top:1px solid var(--mid);padding-top:12px}
+summary{cursor:pointer}
+.status{width:100%;font-size:22px;font-weight:700}
+.status span{display:block;font-size:64px}
+.log{max-height:200px;overflow:auto;font-size:12px;white-space:pre-wrap;border:1px solid var(--mid);padding:8px;color:var(--mid)}
+.tray{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;width:100%;min-height:56px;border-top:2px dashed var(--mid);padding-top:8px}
+.tray span{font-size:40px;line-height:48px}
+.tray span.num{font-size:22px;font-weight:700;min-width:48px;border:2px solid var(--fg);border-radius:10px}
+.tray .pop{animation:pop .5s ease-out}
+@keyframes pop{from{transform:scale(2.6)}to{transform:scale(1)}}
+@media (prefers-reduced-motion:reduce){.tray .pop{animation:none}}
+.spell span{display:inline-block;padding:0 4px;border-radius:10px}
+.spell span.lit{background:var(--fg);color:var(--bg)}
+.book{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px;width:100%}
+.book button{padding:6px 2px;font-size:14px;min-height:92px}
+.book span{display:block;font-size:40px}
+.letters{display:flex;flex-wrap:wrap;gap:4px;justify-content:center}
+.letters span{width:36px;height:44px;border:1px solid var(--mid);border-radius:8px;color:var(--mid);display:flex;flex-direction:column;align-items:center;justify-content:center}
+.letters span.on{background:var(--fg);color:var(--bg)}
+.letters small{font-size:8px}
+.kana{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin:10px 0}
+.kana button{min-height:44px;padding:0}
+details input[type="checkbox"]{width:28px;height:28px}
+button:disabled{opacity:.4}
+details label{display:flex;justify-content:space-between;align-items:center;gap:12px;margin:10px 0}
+details input{width:11ch;padding:8px}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script src="popo-score.js"></script>
+<script>
+const APPS = { num:'flash-suji', hira:'flash-yomi', kata:'flash-kata' }, APP = APPS.hira, ROUNDS = 10;
+const P = window.PopoScore;
+const toKata = s => s.replace(/[ぁ-ゖ]/g, c => String.fromCharCode(c.charCodeAt(0) + 0x60));
+let players = P.players([{id:'a', name:'うえの こ'}, {id:'b', name:'したの こ'}]);
+const DEF = {
+  a:{value:500, choices:4, minLen:2, maxLen:5, mix:0, replay:0, known:'', learning:{}},
+  b:{value:1000, choices:3, minLen:2, maxLen:2, mix:1, replay:1, known:'あいうえおかくこしすたつとねのはまみもり', learning:{}}
+};
+const BASE = {
+  hira: DEF,
+  kata: { a:Object.assign({}, DEF.a, {value:800, maxLen:4}), b:Object.assign({}, DEF.b, {value:1200, mix:0, known:''}) },
+  num:  { a:{value:500, choices:4, digits:3, replay:0}, b:{value:1000, choices:3, digits:1, replay:1} }
+};
+const KANA = 'あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをんがぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽゃゅょっー';
+const WORDS = `いぬ🐶犬 ねこ🐱猫 うし🐮牛 くま🐻熊 さる🐵猿 ぞう🐘象 かに🦀蟹 ふね🚢船,舟 ほし⭐星 くつ👟靴 かさ☂️傘 ほん📕本 いか🦑 たこ🐙蛸 はな🌸花 くり🌰栗 もも🍑桃 かぎ🔑鍵
+すいか🍉西瓜 りんご🍎林檎 ばなな🍌 いちご🍓苺 とまと🍅 くるま🚗車 うさぎ🐰兎 きりん🦒麒麟 ぱんだ🐼 ぶどう🍇葡萄 めがね👓眼鏡 とけい⌚時計 ぼうし🎩帽子 よっと⛵ れもん🍋檸檬
+しまうま🦓縞馬 らいおん🦁 ぺんぎん🐧 ひこうき✈️飛行機 でんしゃ🚃電車 ひまわり🌻向日葵 にんじん🥕人参 ろけっと🚀
+かたつむり🐌蝸牛 さくらんぼ🍒
+あり🐜蟻 いす🪑椅子 かい🐚貝 えき🚉駅 いえ🏠家 しか🦌鹿 かめ🐢亀 くち👄口 あし🦶足 みみ👂耳 すし🍣寿司 なす🍆茄子 ゆき⛄雪 あめ🍬飴 つき🌙月 くも☁️雲 にじ🌈虹 かば🦛 わに🐊鰐 とら🐯虎 しろ🏯城 へび🐍蛇 ぱん🍞 ぺん🖊️ とり🐦鳥 ぶた🐷豚 うま🐴馬 おに👹鬼 ふく👕服 なし🍐梨 かお😀顔 はし🥢箸
+ねずみ🐭鼠 くじら🐳鯨 あひる🦆 こあら🐨 ごりら🦍 たまご🥚卵 かばん👜鞄 さかな🐟魚 きのこ🍄茸 かえる🐸蛙 ひつじ🐑羊 おとこ👨男 こま🪀 まと🎯的`.split(/\s+/).map(s => {
+  const [, w, e, k] = s.match(/^([ぁ-ゖー]+)([^ぁ-ゖー\u4e00-\u9fff]+)(.*)$/u);
+  return { w, e, alias: k ? k.split(',') : [], units: w.match(/.[ゃゅょ]?/g) };
+});
+
+/* カタカナで書くのが普通の言葉 */
+const KATA = `ばなな🍌 とまと🍅 れもん🍋 めろん🍈 ぱん🍞 ぺん🖊️ けーき🍰 ばす🚌 ぴあの🎹 ぼーる⚽ どあ🚪 てれび📺 かめら📷 ぎたー🎸 あいす🍨 よっと⛵ ろけっと🚀 ろぼっと🤖 たくしー🚕 じゅーす🧃 らいおん🦁 ぱんだ🐼 こあら🐨 ごりら🦍 ぺんぎん🐧 さんだる👡 ねくたい👔 すぷーん🥄`.split(/\s+/).map(s => {
+  const [, h, e] = s.match(/^([ぁ-ゖー]+)(.+)$/u);
+  const w = toKata(h);
+  return { w, e, alias: [], units: w.match(/.[ャュョ]?/g) };
+});
+const prefs = Object.assign({ kind:'hira', mode:'same', answer:'pic', who:players[0].id }, P.store.get(APP + ':prefs'));
+const $app = document.getElementById('app');
+let run = 0;
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const track = (id, kind = prefs.kind) => P.track(APPS[kind], id, BASE[kind][id]);
+const savePrefs = () => { P.store.set(APP + ':prefs', prefs); };
+const on = (sel, fn) => $app.querySelectorAll(sel).forEach(el => el.onclick = () => fn(el));
+
+function group(title, key, options) {
+  return `<div class="row"><span class="label">${title}</span>${options.map(([v, t]) =>
+    `<button data-k="${key}" data-v="${v}" aria-pressed="${prefs[key] === v}">${esc(t)}</button>`).join('')}</div>`;
+}
+
+const syncKeys = () => players.flatMap(p => Object.values(APPS).map(a => a + ':' + p.id));
+
+function home() {
+  run++; waiting?.cancel(); if (prefs.answer === 'pic') stopMic();
+  savePrefs();
+  const t = track(prefs.who), d = t.data;
+  const field = (id, label, val, min, max, step = 1) =>
+    `<label>${label}<input id="${id}" type="number" min="${min}" max="${max}" step="${step}" value="${val}"></label>`;
+  const open = $app.querySelector('details')?.open;
+  $app.innerHTML = `<h1>パパパッ よみ</h1>
+    ${group('だれが あそぶ？', 'who', players.map(p => [p.id, p.name]))}
+    ${group('なにを よむ？', 'kind', [['num', 'すうじ'], ['hira', 'ひらがな'], ['kata', 'カタカナ']])}
+    ${group('でかた', 'mode', [['same', 'おなじ ばしょ'], ['row', 'ならんで じゅんに']])}
+    ${group('こたえかた', 'answer', [['pic', 'えを えらぶ'], ['voice', 'こえで いう'], ['both', 'えと こえ']])}
+    <button class="main" id="start">はじめる</button>
+    <button id="book">📖 ずかん</button>
+    <div class="small">1もじ ${Math.round(d.value)} ミリびょう ・ てんすう ${d.total}</div>
+    <details ${open ? 'open' : ''}><summary>おうちの人の 設定（いま選んでいる子）</summary>
+      <label>名前<input id="name" maxlength="10" value="${esc(players.find(p => p.id === prefs.who).name)}"></label>
+      ${field('value', '1文字の表示時間（ミリ秒）', Math.round(d.value), 80, 2000, 10)}
+      ${field('up', '正解で速くする段階（1段階=5%）', d.up, 0, 5)}
+      ${field('down', '間違いで遅くする段階', d.down, 0, 5)}
+      ${prefs.kind === 'num' ? field('digits', 'けた数', d.digits, 1, 4) : field('minLen', '言葉の文字数（最小）', d.minLen, 2, 5) + field('maxLen', '言葉の文字数（最大）', d.maxLen, 2, 5)}
+      ${field('choices', '選択肢の数', d.choices, 2, 4)}
+      <label>「もういちど みる」ボタン<input id="replay" type="checkbox" ${d.replay ? 'checked' : ''}></label>
+      ${prefs.kind === 'num' ? '' : `
+      <label>覚えた字を中心に出す<input id="mix" type="checkbox" ${d.mix ? 'checked' : ''}></label>
+      <div class="small">覚えた字（押して切りかえ）。練習中：${Object.entries(d.learning).map(([c, n]) => `${c} ${n}/3`).join('、') || 'なし'}</div>
+      <div class="kana">${[...(prefs.kind === 'kata' ? toKata(KANA) : KANA)].map(c => `<button data-c="${c}" aria-pressed="${d.known.includes(c)}">${c}</button>`).join('')}</div>`}
+      <div class="row"><button id="mictest">マイクを試す</button><span id="micmsg" class="small" role="status"></span></div>
+      <div class="small">音声認識の記録（うまくいかないときは、この内容を教えてください）</div>
+      <pre class="log">${esc(micLog.join('\n') || 'まだありません')}</pre>
+      ${P.sync.available() ? `
+      <label>保存先URL（GAS）<input id="url" type="url" value="${esc(P.sync.config().url)}" style="width:60%"></label>
+      <label>合言葉<input id="pass" type="password" value="${esc(P.sync.config().pass)}" style="width:60%"></label>
+      <div class="row"><button id="connect">つなぐ</button><span id="syncmsg" class="small" role="status"></span></div>`
+      : '<div class="small">この試作ページではスプレッドシートに保存できません（本番の公開先で使えます）。</div>'}
+      <div class="small">直近の結果：${d.history.slice(-10).map(h => h.ok ? '○' : '×').join('') || 'まだありません'}</div>
+    </details>`;
+  on('[data-k]', el => { prefs[el.dataset.k] = el.dataset.v; home(); });
+  on('#start', play);
+  on('#book', zukan);
+  on('[data-c]', el => {
+    const c = el.dataset.c;
+    t.set({ known: d.known.includes(c) ? d.known.replace(c, '') : d.known + c });
+    home();
+  });
+  on('#mictest', micTest);
+  on('#connect', async () => {
+    const msg = document.getElementById('syncmsg');
+    P.sync.setConfig({ url: document.getElementById('url').value.trim(), pass: document.getElementById('pass').value });
+    msg.textContent = 'つないでいます…';
+    try {
+      let ok = true;
+      for (const key of syncKeys()) ok = await P.sync.pull(key, true) && ok;
+      msg.textContent = ok ? 'つながりました' : 'URLと合言葉を確認してください';
+      if (ok) setTimeout(home, 800);
+    } catch (e) { msg.textContent = 'つながりません：' + e.message; }
+  });
+  $app.querySelectorAll('details input:not(#url):not(#pass)').forEach(el => el.onchange = () => {
+    if (el.id === 'name') {
+      players.find(p => p.id === prefs.who).name = el.value.trim() || 'こども';
+      P.savePlayers(players);
+    } else if (el.type === 'checkbox') {
+      t.set({ [el.id]: el.checked ? 1 : 0 });
+    } else {
+      const n = Math.min(+el.max, Math.max(+el.min, +el.value || +el.min));
+      const patch = { [el.id]: n };
+      if (el.id === 'minLen' && n > d.maxLen) patch.maxLen = n;
+      if (el.id === 'maxLen' && n < d.minLen) patch.minLen = n;
+      t.set(patch);
+    }
+    home();
+  });
+}
+
+async function flash(stage, units, ms, alive) {
+  const same = prefs.mode === 'same';
+  const s = Math.floor(70 / Math.max(units.length, 3)) + 'vw';
+  stage.innerHTML = same ? '<div class="one"></div>' : units.map(() => `<div class="slot" style="--s:${s}"></div>`).join('');
+  const cells = stage.children;
+  await sleep(700);
+  for (let i = 0; i < units.length && alive(); i++) {
+    const c = cells[same ? 0 : i];
+    c.textContent = units[i];
+    if (same && units[i].length > 1) c.style.fontSize = 'min(38vw,210px)'; else if (same) c.style.fontSize = '';
+    await sleep(ms * 0.8);
+    c.textContent = '';
+    await sleep(ms * 0.2); /* すきま：「もも」のような同じ字の連続を見分けるため */
+  }
+}
+
+/* 覚えた字の言葉を中心に、10問中2問だけ「新しい字が1つ入った言葉」を混ぜる */
+function buildNumbers(d) {
+  const lo = d.digits > 1 ? 10 ** (d.digits - 1) : 0, hi = 10 ** d.digits;
+  let prev;
+  return Array.from({ length: ROUNDS }, () => {
+    let n; do n = String(lo + Math.floor(Math.random() * (hi - lo))); while (n === prev);
+    prev = n;
+    return { word: { w: n, e: n, alias: [], units: [...n], num: true } };
+  });
+}
+
+const words = () => prefs.kind === 'kata' ? KATA : WORDS;
+
+function buildRound(d) {
+  if (prefs.kind === 'num') return buildNumbers(d);
+  const fit = words().filter(w => w.units.length >= d.minLen && w.units.length <= d.maxLen);
+  if (!d.mix) return shuffle(fit).slice(0, ROUNDS).map(word => ({ word }));
+  const known = new Set(d.known);
+  const unknown = w => [...new Set(w.w.replace(/ー/g, ''))].filter(c => !known.has(c));
+  const easy = shuffle(fit.filter(w => !unknown(w).length));
+  const one = fit.filter(w => unknown(w).length === 1);
+  /* 練習中の字は2つまで。言葉が多く作れる字から選ぶ */
+  const count = c => one.filter(w => unknown(w)[0] === c).length;
+  let learning = Object.keys(d.learning).filter(c => !known.has(c) && count(c));
+  const cand = [...new Set(one.map(w => unknown(w)[0]))].filter(c => !learning.includes(c))
+    .sort((a, b) => count(b) - count(a));
+  learning = learning.concat(cand).slice(0, 2);
+  const fresh = learning.map(c => ({ c, words: shuffle(one.filter(w => unknown(w)[0] === c)) }));
+  const nFresh = !fresh.length ? 0 : easy.length ? 2 : ROUNDS;
+  const newItems = Array.from({ length: nFresh }, (_, i) => {
+    const f = fresh[i % fresh.length];
+    return { word: f.words[Math.floor(i / fresh.length) % f.words.length], newChar: f.c };
+  });
+  let base = easy.length ? easy : shuffle(fit);
+  const list = [];
+  while (list.length < ROUNDS - newItems.length) {
+    const next = shuffle(base);
+    if (next.length > 1 && list.length && next[0] === list[list.length - 1].word) next.push(next.shift());
+    list.push(...next.map(word => ({ word })));
+  }
+  list.length = ROUNDS - newItems.length;
+  newItems.forEach((it, i) => list.splice(Math.min(2 + i * 4, list.length), 0, it));
+  return list;
+}
+
+function say(text) {
+  try { const u = new SpeechSynthesisUtterance(text); u.lang = 'ja-JP'; u.rate = 0.8; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch (e) {}
+}
+
+/* 正解したものを下に並べて集める。pop=true なら最後の1つを弾ませる */
+const tray = (got, pop) => `<div class="tray" aria-label="あつめた もの">${got.map((w, i) =>
+  `<span class="${w.num ? 'num' : ''}${pop && i === got.length - 1 ? ' pop' : ''}">${w.e}</span>`).join('')}</div>`;
+
+/* 1回分の読み上げ。音声合成が使えなくても必ず先へ進む */
+function speak(text) {
+  return new Promise(done => {
+    let timer = setTimeout(done, 600 + text.length * 250);
+    const end = () => { clearTimeout(timer); done(); };
+    try {
+      const u = new SpeechSynthesisUtterance(text); u.lang = 'ja-JP'; u.rate = 0.8;
+      u.onend = u.onerror = end;
+      speechSynthesis.speak(u);
+    } catch (e) {}
+  });
+}
+/* 答え合わせ：1文字ずつ光らせて読み、最後に通して読む */
+let reading = 0;
+async function readAloud(box, word) {
+  const my = ++reading, live = () => my === reading && box.isConnected;
+  try { speechSynthesis.cancel(); } catch (e) {}
+  const spans = [...box.children];
+  if (!word.num) for (let i = 0; i < spans.length && live(); i++) {
+    spans[i].classList.add('lit');
+    const u = word.units[i];
+    if (!/^[っッー]$/.test(u)) await speak(u); else await sleep(400);
+    spans[i].classList.remove('lit');
+  }
+  if (!live()) return;
+  spans.forEach(s => s.classList.add('lit'));
+  await speak(word.w);
+  spans.forEach(s => s.classList.remove('lit'));
+}
+const spell = word => `<div class="word spell">${(word.num ? [word.w] : word.units).map(u => `<span>${u}</span>`).join('')}</div>`;
+
+/* ずかん：正解した言葉を子どもごとに残す（以前の正解も数える） */
+const found = d => new Set([...(d.zukan || []), ...d.history.filter(x => x.ok && x.note).map(x => x.note)]);
+
+function zukan() {
+  run++;
+  const sections = [['hira', 'ひらがな', WORDS], ['kata', 'カタカナ', KATA]].map(([kind, title, list]) => {
+    const d = track(prefs.who, kind).data, got = found(d);
+    const kana = [...(kind === 'kata' ? toKata(KANA) : KANA)];
+    return `<h2>${title} ${list.filter(w => got.has(w.w)).length} / ${list.length}</h2>
+      <div class="book">${[...list].sort((a, b) => got.has(b.w) - got.has(a.w)).map(w => got.has(w.w)
+        ? `<button data-say="${w.w}"><span>${w.e}</span>${w.w}</button>`
+        : '<button disabled aria-label="まだ"><span>？</span>&nbsp;</button>').join('')}</div>
+      <div class="small">おぼえた じ（ひかっている じ）</div>
+      <div class="letters">${kana.map(c => `<span class="${d.known.includes(c) ? 'on' : ''}">${c}${d.learning[c] ? `<small>${'●'.repeat(d.learning[c])}</small>` : ''}</span>`).join('')}</div>`;
+  });
+  $app.innerHTML = `<div class="row"><button id="back">← もどる</button></div>
+    <h1>📖 ${esc(players.find(p => p.id === prefs.who).name)}の ずかん</h1>${sections.join('')}`;
+  on('#back', home);
+  on('[data-say]', el => say(el.dataset.say));
+  scrollTo(0, 0);
+}
+
+async function play() {
+  const my = ++run, alive = () => my === run;
+  const t = track(prefs.who), d = t.data;
+  const round = buildRound(d);
+  let correct = 0, gained = 0;
+  const learned = [], got = [];
+  let added = 0;
+  for (let i = 0; i < round.length && alive(); i++) {
+    const { word, newChar, retry } = round[i], ms = t.value();
+    $app.innerHTML = `<div class="row"><button id="quit">やめる</button><span class="small">${i + 1} / ${round.length}</span></div>
+      <div class="stage"></div><div id="tools" class="row"></div><div id="ans" class="row" style="width:100%"></div>${tray(got)}`;
+    on('#quit', home);
+    const stage = $app.querySelector('.stage');
+    if (newChar && !d.known.includes(newChar)) {
+      /* 新しい字は、先に見せて読み上げる */
+      stage.innerHTML = `<div><div class="small">あたらしい じ</div><div class="one">${newChar}</div><div class="row"><button id="hear">🔊 きく</button><button class="main" id="go">わかった</button></div></div>`;
+      say(newChar);
+      await new Promise(go => { on('#hear', () => say(newChar)); on('#go', go); });
+      if (!alive()) return;
+    }
+    await flash(stage, word.units, ms, alive);
+    if (!alive()) return;
+    let replayed = false, busy = false;
+    const answer = prefs.answer === 'voice' ? askVoice(word) : askPicture(word, d.choices);
+    if (d.replay) {
+      const tools = document.getElementById('tools');
+      tools.innerHTML = '<button id="replay">🔁 もういちど みる</button>';
+      on('#replay', async el => {
+        if (busy) return;
+        busy = replayed = true; el.disabled = true;
+        const ans = document.getElementById('ans');
+        ans.style.visibility = 'hidden';
+        await flash(stage, word.units, ms, () => alive() && stage.isConnected);
+        ans.style.visibility = ''; el.disabled = false; busy = false;
+      });
+    }
+    let ok = await answer;
+    if (!alive()) return;
+    /* えと こえ：絵で正解したら、声でも言ってみる（言えたら点を上乗せ。言えなくても減らない） */
+    let said = false;
+    if (prefs.answer === 'both' && ok) {
+      const tools = document.getElementById('tools');
+      tools.innerHTML = `<div style="width:100%"><div style="font-size:90px">${word.num ? '' : word.e}</div><div class="word">こえでも いって みよう</div></div>`;
+      stage.innerHTML = ''; stage.hidden = true;
+      said = await askVoice(word);
+      if (!alive()) return;
+    }
+    const points = Math.round(word.units.length * 10000 / ms);
+    await new Promise(next => {
+      const show = () => {
+        $app.innerHTML = `<div class="mark">${ok ? '⭕' : '❌'}</div>${word.num ? '' : `<div style="font-size:110px">${word.e}</div>`}${spell(word)}
+          ${said ? '<div class="word">🌟 こえでも いえたね！</div>' : ''}
+          <button id="hearword">🔊 もういちど きく</button>
+          <button class="main" id="next">つぎへ</button>
+          ${prefs.answer === 'voice' ? `<button id="fix">おうちの人：判定を${ok ? '×' : '○'}に直す</button>` : ''}
+          ${tray(ok ? [...got, word] : got, ok)}`;
+        const read = () => readAloud($app.querySelector('.spell'), word);
+        on('#hearword', read);
+        on('#next', () => { reading++; try { speechSynthesis.cancel(); } catch (e) {} next(); });
+        on('#fix', () => { ok = !ok; show(); });
+        read();
+      };
+      show();
+    });
+    if (!alive()) return;
+    const total = points * (said ? 2 : 1);
+    const isNew = ok && !word.num && !found(d).has(word.w);
+    /* 出し直しの問題は答えを見たばかりなので、速さを変えない */
+    t.record(ok, total, word.w, { skip: !!newChar || !!retry, hold: replayed });
+    if (isNew) added++;
+    if (ok && !word.num) t.set({ zukan: [...new Set([...(d.zukan || []), word.w])] });
+    /* 間違えた問題は、2問はさんでもう一度だけ出す（長くなりすぎないよう1回の遊びで3問まで） */
+    if (!ok && !retry && round.filter(q => q.retry).length < 3) round.splice(i + 3, 0, { word, retry: true });
+    if (ok) { correct++; gained += total; got.push(word); }
+    if (newChar && !retry && !d.known.includes(newChar)) {
+      /* 3回正解で「覚えた字」になる */
+      const n = (d.learning[newChar] || 0) + (ok ? 1 : 0);
+      const learning = Object.assign({}, d.learning, { [newChar]: n });
+      if (n >= 3) { delete learning[newChar]; learned.push(newChar); t.set({ known: d.known + newChar, learning }); }
+      else t.set({ learning });
+    }
+  }
+  if (!alive()) return;
+  P.sync.push(t.key, { correct, total: round.length, value: Math.round(d.value), known: d.known.length }).catch(() => {});
+  $app.innerHTML = `<div class="mark">🎉</div><div class="word">${round.length}もん中 ${correct}もん</div>
+    ${tray(got)}
+    ${learned.length ? `<div class="word">「${learned.join('」「')}」を おぼえたね！</div>` : ''}
+    ${added ? `<div class="word">📖 ずかんに ${added}こ ふえた！</div>` : ''}
+    <div>てんすう +${gained}（ぜんぶで ${d.total}）</div><div class="small">つぎは 1もじ ${Math.round(d.value)} ミリびょう</div>
+    <button class="main" id="again">もういちど</button><button id="back">おわる</button>`;
+  on('#again', play); on('#back', home);
+}
+
+function askPicture(word, n) {
+  /* 同じ文字数・同じ最初の字を優先（最初の1字だけで当てられないように） */
+  const score = w => (w.units.length === word.units.length ? 2 : 0) + (w.w[0] === word.w[0] ? 1 : 0);
+  let others;
+  if (word.num) {
+    const set = new Set();
+    const rev = [...word.w].reverse().join('');
+    if (rev !== word.w && rev[0] !== '0') set.add(rev);
+    const len = word.w.length, lo = len > 1 ? 10 ** (len - 1) : 0;
+    while (set.size < n - 1) { const x = String(lo + Math.floor(Math.random() * (10 ** len - lo))); if (x !== word.w) set.add(x); }
+    others = [...set].slice(0, n - 1).map(x => ({ w: x, e: x }));
+  } else {
+    others = shuffle(words().filter(w => w !== word)).sort((a, b) => score(b) - score(a)).slice(0, n - 1);
+  }
+  const list = shuffle([word, ...others]);
+  return new Promise(done => {
+    const box = document.getElementById('ans');
+    box.innerHTML = `<div class="choices">${list.map((w, i) => `<button data-i="${i}" aria-label="${w.w}">${w.e}</button>`).join('')}</div>`;
+    on('[data-i]', el => done(list[+el.dataset.i] === word));
+  });
+}
+
+const hira = s => s.replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60)).replace(/[\s。、.!！?？,]/g, '');
+const DIGIT = { 零:'0', ぜろ:'0', れい:'0', 一:'1', いち:'1', 二:'2', に:'2', 三:'3', さん:'3', 四:'4', よん:'4', し:'4', 五:'5', ご:'5', 六:'6', ろく:'6', 七:'7', なな:'7', しち:'7', 八:'8', はち:'8', 九:'9', きゅう:'9', く:'9' };
+function matches(word, text) {
+  let a = hira(text).replace(/(です|だよ)$/, '');
+  if (word.num) {
+    a = a.replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+    return (DIGIT[a] || a) === word.w;
+  }
+  const t = [hira(word.w), ...word.alias];
+  return t.some(x => a === x || a === x + x);
+}
+
+/* 音声認識は1つを開始したら止めずに使い続ける（1問ごとに止めて作り直すと、
+   2回目から声が届かなくなる端末があるため。pronounce と同じ方式） */
+const micLog = [];
+let mic = null;       /* 動いている認識 */
+let waiting = null;   /* いま答えを待っている問題 */
+let quickEnds = 0, silent = 0;
+const log = m => { micLog.push(`${new Date().toLocaleTimeString()} ${m}`); if (micLog.length > 60) micLog.shift(); };
+
+function startMic() {
+  if (mic) return true;
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const r = new SR(), born = Date.now();
+  r.lang = 'ja-JP'; r.maxAlternatives = 8; r.interimResults = true; r.continuous = true;
+  r.count = 0; r.last = ''; r.lastFinal = true;
+  r.onstart = () => log('認識を開始');
+  r.onaudiostart = () => { log('マイクON'); waiting?.ready(); };
+  r.onspeechstart = () => { log('声を検出'); waiting?.speech(); };
+  r.onresult = e => {
+    const i = e.results.length - 1, res = e.results[i];
+    r.count = e.results.length; r.last = res[0].transcript; r.lastFinal = res.isFinal;
+    log((res.isFinal ? '確定 ' : '途中 ') + [...res].slice(0, 3).map(a => a.transcript).join(' / '));
+    waiting?.result(i, res);
+  };
+  r.onerror = e => {
+    log('エラー ' + e.error);
+    if (/not-allowed|service-not-allowed|audio-capture/.test(e.error)) { quickEnds = 9; waiting?.blocked(e.error); }
+  };
+  r.onend = () => {
+    log('認識が終了');
+    if (mic !== r) return;
+    mic = null;
+    quickEnds = Date.now() - born < 1500 ? quickEnds + 1 : 0;
+    /* 無音などで切れたら自動でつなぎ直す（すぐ切れ続けるときはやめる） */
+    if (quickEnds < 3) setTimeout(() => { if (!mic && !document.hidden && (waiting || prefs.answer !== 'pic')) startMic(); }, 100);
+  };
+  try { r.start(); mic = r; return true; }
+  catch (e) { log('開始できない ' + e.name); return false; }
+}
+function stopMic() {
+  waiting?.cancel();
+  const r = mic; mic = null;
+  if (r) { try { r.abort(); } catch (e) {} }
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopMic(); });
+
+/* 1問分の聞き取り。状態・聞こえた言葉・エラーを必ず知らせる */
+function listenOnce({ word, onState, onEnd }) {
+  waiting?.cancel();
+  try { speechSynthesis.cancel(); } catch (e) {}
+  if (!mic) quickEnds = 0;
+  /* これより前に聞こえた分は、この問題の答えにしない */
+  const base = mic ? { count: mic.count, last: mic.last, final: mic.lastFinal, r: mic } : null;
+  let heard = [], timer;
+  const me = {
+    cancel() { clearTimeout(timer); if (waiting === me) waiting = null; },
+    finish(result) {
+      if (waiting !== me) return;
+      me.cancel();
+      log('判定 ' + result.type + (result.error ? ' ' + result.error : ''));
+      onEnd(result);
+    },
+    watch(ms) { clearTimeout(timer); timer = setTimeout(me.timeout, ms); },
+    timeout() {
+      if (heard.length) return me.finish({ type: 'heard', heard: heard[0] });
+      /* 2回続けて何も届かなければ、次に押したとき認識を作り直す */
+      if (++silent >= 2) { silent = 0; const r = mic; mic = null; try { r?.abort(); } catch (e) {} }
+      me.finish({ type: 'nothing', error: 'timeout' });
+    },
+    ready() { onState('👂', 'いって いいよ'); me.watch(8000); },
+    speech() { onState('🗣️', 'きこえてるよ'); me.watch(6000); },
+    blocked(error) { me.finish({ type: 'blocked', error }); },
+    result(i, res) {
+      let texts = [...res].map(a => a.transcript);
+      if (base && base.r === mic) {
+        if (i < base.count - 1 || (i === base.count - 1 && base.final)) return;
+        /* 端末によっては前の言葉に続けて返るので、前の分を取り除く */
+        if (i === base.count - 1) texts = texts.map(t => t.startsWith(base.last) ? t.slice(base.last.length) : t);
+      }
+      texts = texts.map(t => t.trim()).filter(Boolean);
+      if (!texts.length) return;
+      heard = texts; silent = 0;
+      onState('⏳', `「${heard[0]}」`);
+      if (word && heard.some(x => matches(word, x))) return me.finish({ type: 'ok', heard: heard[0] });
+      if (!word && res.isFinal) return me.finish({ type: 'heard', heard: heard[0] });
+      me.watch(res.isFinal ? 300 : 2500);
+    }
+  };
+  waiting = me;
+  const wasOn = !!mic;
+  if (!startMic()) return me.finish({ type: 'nothing', error: 'start-failed' });
+  if (wasOn) me.ready();
+  else { onState('⏱️', 'じゅんびちゅう… まってね'); me.watch(8000); }
+}
+
+function micTest() {
+  const msg = document.getElementById('micmsg');
+  if (!(window.SpeechRecognition || window.webkitSpeechRecognition)) { msg.textContent = 'このブラウザは音声認識に対応していません'; return; }
+  listenOnce({
+    onState: (icon, text) => msg.textContent = icon + ' ' + text,
+    onEnd: r => {
+      msg.textContent = r.type === 'blocked' ? `マイクが許可されていません（${r.error}）。許可してもう一度押してください`
+        : r.heard ? '聞こえた言葉：' + r.heard : `反応がありません（${r.error}）`;
+      const log = $app.querySelector('.log'); if (log) log.textContent = micLog.join('\n');
+    }
+  });
+}
+
+function askVoice(word) {
+  return new Promise(done => {
+    const box = document.getElementById('ans');
+    let misses = 0;
+    const manual = msg => {
+      box.innerHTML = `<div class="small" style="width:100%">${esc(msg)}<br>こどもが こえで いって、おうちの人が おしてね</div>
+        <button id="yes">⭕ あってた</button><button id="no">❌ ちがった</button>`;
+      on('#yes', () => done(true)); on('#no', () => done(false));
+    };
+    if (!(window.SpeechRecognition || window.webkitSpeechRecognition)) return manual('このブラウザでは こえの にんしきが つかえません。');
+    const ready = (icon, text, extra = '') => {
+      box.innerHTML = `<div class="status" role="status"><span>${icon}</span>${esc(text)}</div>
+        <button class="main" id="mic">🎤 おして こたえる</button>${extra}<button id="hand">おうちの人が 判定</button>`;
+      on('#mic', listen);
+      on('#hand', () => { waiting?.cancel(); manual(''); });
+      on('#giveup', () => done(false));
+    };
+    const listen = () => {
+      const mic = box.querySelector('#mic'); mic.disabled = true;
+      box.querySelector('#giveup')?.remove();
+      const status = box.querySelector('.status');
+      listenOnce({
+        word,
+        onState: (icon, text) => { status.innerHTML = `<span>${icon}</span>${esc(text)}`; },
+        onEnd: r => {
+          if (!box.isConnected || !box.querySelector('.status')) return;
+          if (r.type === 'ok') return done(true);
+          if (r.type === 'blocked') return manual(`マイクが つかえません（${r.error}）。`);
+          if (r.type === 'nothing') return ready('🔇', `きこえなかったよ。もういちど！（${r.error}）`);
+          /* 聞き間違いもあるので、2回目までは言い直せる */
+          if (++misses >= 2) return done(false);
+          ready('🤔', `「${r.heard}」って きこえたよ。もういちど！`, '<button id="giveup">これで おわり</button>');
+        }
+      });
+    };
+    ready('🎤', 'ボタンを おしてね');
+    if (mic) listen();
+  });
+}
+
+home();
+/* 起動時にシートの新しい記録を取り込む（つないでいない端末では何もしない） */
+Promise.all(syncKeys().map(k => P.sync.pull(k))).then(r => { if (r.some(Boolean) && $app.querySelector('#start')) home(); }).catch(() => {});
+</script>
+</body>
+</html>
