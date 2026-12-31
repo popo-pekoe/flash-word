@@ -64,7 +64,7 @@ details input{width:11ch;padding:8px}
 <main id="app"></main>
 <script src="popo-score.js"></script>
 <script>
-const APPS = { num:'flash-suji', hira:'flash-yomi', kata:'flash-kata' }, APP = APPS.hira, ROUNDS = 10;
+const APPS = { num:'flash-suji', hira:'flash-yomi', kata:'flash-kata' }, APP = APPS.hira, MAX_Q = 6;
 const P = window.PopoScore;
 const toKata = s => s.replace(/[ぁ-ゖ]/g, c => String.fromCharCode(c.charCodeAt(0) + 0x60));
 let players = P.players([{id:'a', name:'うえの こ'}, {id:'b', name:'したの こ'}]);
@@ -202,47 +202,73 @@ async function flash(stage, units, ms, alive) {
 }
 
 /* 覚えた字の言葉を中心に、10問中2問だけ「新しい字が1つ入った言葉」を混ぜる */
-function buildNumbers(d) {
+/* 問題数：表示が速く（難しく）なるほど増やす。3〜6問 */
+const roundSize = ms => ms >= 700 ? 3 : ms >= 500 ? 4 : ms >= 350 ? 5 : MAX_Q;
+
+/* 苦手：間違えると +2（最大4）、正解すると -1。0で卒業 */
+function updateWeak(d, key, ok) {
+  const weak = Object.assign({}, d.weak);
+  const n = ok ? (weak[key] || 0) - 1 : Math.min(4, (weak[key] || 0) + 2);
+  if (n > 0) weak[key] = n; else delete weak[key];
+  return weak;
+}
+/* 重いものほど選ばれやすく並べる */
+const byWeight = (list, weight) => list.map(x => [Math.random() ** (1 / weight(x)), x]).sort((a, b) => b[0] - a[0]).map(p => p[1]);
+
+/* count 問。苦手を約3分の1まで入れ、苦手な言葉によく出る字の言葉を1問、残りはランダム */
+function pick(pool, weak, count) {
+  if (!pool.length) return [];
+  const missed = pool.filter(w => weak[w.w]);
+  const chosen = byWeight(missed, w => weak[w.w]).slice(0, Math.ceil(count / 3));
+  const rest = () => shuffle(pool.filter(w => !chosen.includes(w) && !weak[w.w]));
+  const chars = {};
+  Object.keys(weak).forEach(w => new Set(w.replace(/ー/g, '')).forEach(c => chars[c] = (chars[c] || 0) + 1));
+  const score = w => [...new Set(w.w)].reduce((s, c) => s + (chars[c] >= 2 ? chars[c] : 0), 0);
+  const similar = byWeight(rest().filter(w => score(w)), score)[0];
+  if (similar && chosen.length < count) chosen.push(similar);
+  chosen.push(...rest().slice(0, count - chosen.length));
+  while (chosen.length < count) chosen.push(pool[Math.random() * pool.length | 0]);
+  return shuffle(chosen);
+}
+
+function buildNumbers(d, count) {
   const lo = d.digits > 1 ? 10 ** (d.digits - 1) : 0, hi = 10 ** d.digits;
-  let prev;
-  return Array.from({ length: ROUNDS }, () => {
-    let n; do n = String(lo + Math.floor(Math.random() * (hi - lo))); while (n === prev);
-    prev = n;
-    return { word: { w: n, e: n, alias: [], units: [...n], num: true } };
-  });
+  const num = n => ({ w: n, e: n, alias: [], units: [...n], num: true });
+  const missed = Object.keys(d.weak || {}).filter(n => n.length === d.digits);
+  const list = byWeight(missed, n => d.weak[n]).slice(0, Math.ceil(count / 3));
+  while (list.length < count) {
+    const n = String(lo + Math.floor(Math.random() * (hi - lo)));
+    if (!list.includes(n)) list.push(n);
+  }
+  return shuffle(list).map(n => ({ word: num(n) }));
 }
 
 const words = () => prefs.kind === 'kata' ? KATA : WORDS;
 
-function buildRound(d) {
-  if (prefs.kind === 'num') return buildNumbers(d);
+function buildRound(d, count) {
+  if (prefs.kind === 'num') return buildNumbers(d, count);
+  const weak = d.weak || {};
   const fit = words().filter(w => w.units.length >= d.minLen && w.units.length <= d.maxLen);
-  if (!d.mix) return shuffle(fit).slice(0, ROUNDS).map(word => ({ word }));
+  if (!d.mix) return pick(fit, weak, count).map(word => ({ word }));
   const known = new Set(d.known);
   const unknown = w => [...new Set(w.w.replace(/ー/g, ''))].filter(c => !known.has(c));
-  const easy = shuffle(fit.filter(w => !unknown(w).length));
+  const easy = fit.filter(w => !unknown(w).length);
   const one = fit.filter(w => unknown(w).length === 1);
   /* 練習中の字は2つまで。言葉が多く作れる字から選ぶ */
-  const count = c => one.filter(w => unknown(w)[0] === c).length;
-  let learning = Object.keys(d.learning).filter(c => !known.has(c) && count(c));
+  const many = c => one.filter(w => unknown(w)[0] === c).length;
+  let learning = Object.keys(d.learning).filter(c => !known.has(c) && many(c));
   const cand = [...new Set(one.map(w => unknown(w)[0]))].filter(c => !learning.includes(c))
-    .sort((a, b) => count(b) - count(a));
+    .sort((a, b) => many(b) - many(a));
   learning = learning.concat(cand).slice(0, 2);
-  const fresh = learning.map(c => ({ c, words: shuffle(one.filter(w => unknown(w)[0] === c)) }));
-  const nFresh = !fresh.length ? 0 : easy.length ? 2 : ROUNDS;
+  const fresh = shuffle(learning).map(c => ({ c, words: shuffle(one.filter(w => unknown(w)[0] === c)) }));
+  /* 新しい字の問題は、5問未満なら1問、5問以上なら2問 */
+  const nFresh = !fresh.length ? 0 : easy.length ? (count >= 5 ? 2 : 1) : count;
   const newItems = Array.from({ length: nFresh }, (_, i) => {
     const f = fresh[i % fresh.length];
     return { word: f.words[Math.floor(i / fresh.length) % f.words.length], newChar: f.c };
   });
-  let base = easy.length ? easy : shuffle(fit);
-  const list = [];
-  while (list.length < ROUNDS - newItems.length) {
-    const next = shuffle(base);
-    if (next.length > 1 && list.length && next[0] === list[list.length - 1].word) next.push(next.shift());
-    list.push(...next.map(word => ({ word })));
-  }
-  list.length = ROUNDS - newItems.length;
-  newItems.forEach((it, i) => list.splice(Math.min(2 + i * 4, list.length), 0, it));
+  const list = pick(easy.length ? easy : fit, weak, count - nFresh).map(word => ({ word }));
+  newItems.forEach((it, i) => list.splice(Math.min(2 + i * 3, list.length), 0, it));
   return list;
 }
 
@@ -310,7 +336,7 @@ function zukan() {
 async function play() {
   const my = ++run, alive = () => my === run;
   const t = track(prefs.who), d = t.data;
-  const round = buildRound(d);
+  const round = buildRound(d, roundSize(d.value));
   let correct = 0, gained = 0;
   const learned = [], got = [];
   let added = 0;
@@ -376,10 +402,12 @@ async function play() {
     const isNew = ok && !word.num && !found(d).has(word.w);
     /* 出し直しの問題は答えを見たばかりなので、速さを変えない */
     t.record(ok, total, word.w, { skip: !!newChar || !!retry, hold: replayed });
+    /* 出し直しは答えを見たばかりなので、苦手は減らさない */
+    if (!retry) t.set({ weak: updateWeak(d, word.w, ok) });
     if (isNew) added++;
     if (ok && !word.num) t.set({ zukan: [...new Set([...(d.zukan || []), word.w])] });
-    /* 間違えた問題は、2問はさんでもう一度だけ出す（長くなりすぎないよう1回の遊びで3問まで） */
-    if (!ok && !retry && round.filter(q => q.retry).length < 3) round.splice(i + 3, 0, { word, retry: true });
+    /* 間違えた問題は、2問はさんでもう一度だけ出す（出し直しは2問まで、合計は6問まで） */
+    if (!ok && !retry && round.length < MAX_Q && round.filter(q => q.retry).length < 2) round.splice(i + 3, 0, { word, retry: true });
     if (ok) { correct++; gained += total; got.push(word); }
     if (newChar && !retry && !d.known.includes(newChar)) {
       /* 3回正解で「覚えた字」になる */
@@ -390,7 +418,7 @@ async function play() {
     }
   }
   if (!alive()) return;
-  P.sync.push(t.key, { correct, total: round.length, value: Math.round(d.value), known: d.known.length }).catch(() => {});
+  P.sync.push(t.key, { correct, total: round.length, value: Math.round(d.value), known: (d.known || '').length }).catch(() => {});
   $app.innerHTML = `<div class="mark">🎉</div><div class="word">${round.length}もん中 ${correct}もん</div>
     ${tray(got)}
     ${learned.length ? `<div class="word">「${learned.join('」「')}」を おぼえたね！</div>` : ''}
